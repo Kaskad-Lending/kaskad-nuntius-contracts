@@ -241,6 +241,26 @@ contract KaskadSupplyHelperTest is Test {
         helper.supplyWithPrices(_one(PONS), address(token), AMOUNT, address(helper), 0);
     }
 
+    function test_usdt_style_token_with_leftover_pool_allowance_supplies_and_clears_it() public {
+        MockUsdtStyleAsset usdt = new MockUsdtStyleAsset();
+        usdt.mint(executor, AMOUNT);
+        vm.startPrank(address(helper));
+        usdt.approve(address(pool), 1);
+        vm.expectRevert(MockUsdtStyleAsset.NonZeroToNonZero.selector);
+        usdt.approve(address(pool), AMOUNT);
+        vm.stopPrank();
+
+        vm.startPrank(executor);
+        usdt.approve(address(helper), AMOUNT);
+        helper.supplyWithPrices(_none(), address(usdt), AMOUNT, user, REFERRAL);
+        vm.stopPrank();
+
+        assertEq(aToken.balanceOf(user), AMOUNT, "aTokens go to onBehalfOf");
+        assertEq(usdt.balanceOf(address(aToken)), AMOUNT, "pool received the underlying");
+        assertEq(usdt.balanceOf(address(helper)), 0, "no tokens on the helper");
+        assertEq(usdt.allowance(address(helper), address(pool)), 0, "no allowance to the pool");
+    }
+
     function test_missing_allowance_reverts_with_the_token_error() public {
         address stranger = makeAddr("stranger");
         token.mint(stranger, AMOUNT);
@@ -403,6 +423,37 @@ contract MockSupplyPool {
         pushesSeenAtSupply = ORACLE.pushes();
         IERC20(asset).safeTransferFrom(msg.sender, address(A_TOKEN), amount);
         A_TOKEN.mint(onBehalfOf, amount);
+    }
+}
+
+/// USDT-style token: no return values, and `approve` refuses to move one non-zero allowance to another.
+contract MockUsdtStyleAsset {
+    error NonZeroToNonZero();
+
+    mapping(address => uint256) public balanceOf;
+    mapping(address => mapping(address => uint256)) public allowance;
+
+    function mint(address to, uint256 value) external {
+        balanceOf[to] += value;
+    }
+
+    function approve(address spender, uint256 value) external {
+        if (value != 0 && allowance[msg.sender][spender] != 0) revert NonZeroToNonZero();
+        allowance[msg.sender][spender] = value;
+    }
+
+    function transfer(address to, uint256 value) external {
+        _move(msg.sender, to, value);
+    }
+
+    function transferFrom(address from, address to, uint256 value) external {
+        allowance[from][msg.sender] -= value;
+        _move(from, to, value);
+    }
+
+    function _move(address from, address to, uint256 value) private {
+        balanceOf[from] -= value;
+        balanceOf[to] += value;
     }
 }
 
